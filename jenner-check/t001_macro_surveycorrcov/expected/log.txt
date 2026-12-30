@@ -1,0 +1,890 @@
+1          /* cap input rows for the captured run */
+2          options obs=100;
+NOTE: Option OBS changed to 100.
+3
+4          /* mock survey sample: 3 strata x 2 PSUs x 8 respondents, same design variable names as the MEPS example */
+5          data a;
+6          	call streaminit(2020);
+7          	do VARSTR=1 to 3;
+8          		do VARPSU=1 to 2;
+9          			do k=1 to 8;
+10         				dupersid+1;
+11         				include=1;
+12         				PERWT16F=round(5000+rand('uniform')*20000);
+13         				ADCAPE42=round(1+rand('uniform')*4);
+14         				ADCLIM42=min(5,max(1,round(ADCAPE42+rand('normal'))));
+15         				ADDAYA42=min(5,max(1,round(ADCLIM42+rand('normal'))));
+16         				output;
+17         			end;
+18         		end;
+19         	end;
+20         	drop k;
+21         run;
+
+NOTE: The data set WORK.A has 48 observations and 8 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+22
+23         ***************************************************************;
+24         *                                                             *;
+25         *~1. File=SurveyCorrCov.sas                                   *;
+26         *                                                             *;
+27         *~2. %macro SurveyCorrCov(data=,id=,varlist=,nvar=,strata=,   *;
+28         *	cluster=,weight=,domain=,subGrp=,outp=,outs=,outsscp=,    *;
+29         *	outcov=,depend=,indep=,outp4reg=,surveyregoptions=,       *;
+30         *	outppval=,outspval=,nomiss=,excelout=,excelfile=,listing=);*;
+31         *                                                             *;
+32         *~3. This Macro calculates complex survey correlations        *;
+33         *    The program provides the following information:          *;
+34         *    1. Design-based (SURVEYREG) approach to create correlation,*;
+35         *    covariance, and SSCP matrix for output to other PROCS    *;
+36         *    2. Same approach to creating a correlation matrix after  *;
+37         *    ranking observations within domain, for a non-parametric *;
+38         *    approach                                                 *;
+39         *    3. Output similar to PROC CORR using pairwise SURVEYREG  */
+40         *    to create a matrix of correlations and p-values          *;
+41         *    4. Output correlations and p-values to Excel files       *;
+42         *    5. Macro SURVEYCORRCOV contains two macros: SURVEYREG and*;
+43         *       ISBLANK	                                              *;
+44         *                                                             *;
+45         *~3. written by Siew Hoong Wong-Jacobson and David R Nelson   *;
+46         *                                                             *;
+47         *~4. Date: 12/APR/2020                                        *;
+48         *                                                             *;
+49         *~5. Macro Parameters:                                        *;
+50         /*
+51         DATA=(Required) SAS data set name
+52         STRATA=For all SURVEY procs, the STRATA statement names variables that form the strata in a stratified sample design
+53         CLUSTER=For all SURVEY procs, the CLUSTER statement names variables that identify the clusters in a clustered sample design
+54         WEIGHT=For all SURVEY procs, the WEIGHT statement names the variable that contains the sampling weights
+55         DOMAIN=(Required) In SAS SURVEY procs, the DOMAIN statement  names the variables that identify subgroups of interest, or "domains".
+56         	For this macro, the variable that identifies a subpopulation of interest for calculation of  the correlation, covariance, and/or SSCP.
+57         	For the entire sample to be included in the macro, create a variable and assign the same value, and use this variable as DOMAIN
+58         SUBGRP=	(Required) The level of the DOMAIN statement to be included for analysis.  For instance, if the subgroup of analysis is defined
+59         	as include=1, then specify DOMAIN=include, and SUBGRP=1.  Do not use value -999 if NOMISS=1
+60         VARLIST=	(Required unless only output is OUTP4REG) The variables comprising the CORR/COV/SSCP matrix, separated by spaces
+61         EXCELOUT=	if EXCELOUT=1, then create excel output file with a tab for each data set specified in any of the OUT* parameters
+62         EXCELFILE=	Path and filename for Excel file if EXCELOUT=1
+63         SURVEYREGOPTIONS= Specify options as the would appear in the PROC SURVEYREG statement, such as missing value handling and variance
+64         	estimation methods.  For example, "SURVEYREGOPTIONS=nomcar varmethod=jackknife" specifies treating missing values as not missing
+65         	completely at random, and the Jackknife as variable estimation method.  If specified, all analyses will use these options
+66         ----Parameters for Correlations with p-values
+67         ID=	(Required for OUTPPVAL and OUTSPVAL) Identification variable, unique for each observation
+68         NVAR=	(Required for OUTPPVAL and OUTSPVAL) Integer representing the number of varlist
+69         OUTPPVAL=	Data set name for output data set with Pearson Product-Moment Correlation and their p-values
+70         OUTSPVAL=	Data set name for output data set with within-domain rank-based correlation and their p-values
+71         NOMISS=	For p-value matrices, similar option as PROC CORR.  NOMISS=1 excludes observations with any VARLIST missing values from the analysis.
+72         	Otherwise the correlations and p-values are from all available data.  NOTE, for all output data sets without p-values, NOMISS is used
+73         LISTING=	If LISTING=1, then PROC PRINT will display OUTPPVAL and OUTSPVAL, if specified
+74         -----Parameters for Correlations without p-values
+75         OUTP=	Similar to PROC CORR option; Data set name for output data set with Pearson Product-Moment Correlation, no p-values
+76         OUTS=	Similar to PROC CORR; Data set name for output data set with within-domain rank-based correlation (Spearman�s correlation) , no p-values
+77         OUTCOV=	Data set name for output data set with covariance matrix
+78         OUTSSCP=	Data set name for output data set with sum of squares and cross products matrix
+79         OUTP4REG=	Data set name for output data set with Pearson Product-Moment Correlation, no p-values.  N is adjusted by the design effect for each variable
+80         DEPEND=	(Required for OUTP4REG) Dependent variable name that corresponds to SURVEYREG model statement before the "="
+81         INDEP=	(Required for OUTP4REG) Independent varable names that correspond to SURVEYREG model statement after the "="
+82         */
+83
+84
+85
+86         %macro SurveyCorrCov(data=,id=,varlist=,nvar=,strata=,cluster=,weight=,domain=,subGrp=,outp=,
+87         					 outs=,outsscp=,outcov=,depend=,indep=,outp4reg=,surveyregoptions=,
+88         					 outppval=,outspval=,nomiss=,excelout=,excelfile=,listing=);
+89
+90         ods graphics off;
+91         ods exclude all;
+92
+93         %macro isBlank(param);
+94         %sysevalf(%superq(param)=,boolean)
+95         %mend isBlank;
+96
+97         %if %isBlank(&outs)=0 or %isBlank(&outp)=0 or %isBlank(&outsscp)=0 or %isBlank(&outcov)=0 %then %do;
+98         	DATA ZZ1;
+99         		set &data;
+100
+101        		pseudo_y=_n_;
+102        	run;
+103
+104        	ODS SELECT none;
+105        	PROC SURVEYREG DATA=ZZ1 &surveyregoptions;
+106        		MODEL pseudo_y= &varlist /XPX;
+107        					   strata &strata;
+108        					   cluster &cluster;
+109        					   weight &weight;
+110        					   domain &domain;
+111        					   ODS OUTPUT XPX=ZZ2;
+112        	RUN;
+113
+114        	DATA ZZ2;
+115        		SET ZZ2;
+116
+117        		IF DOMAIN="&domain.=&SubGrp.";
+118
+119        		rename parameter=_NAME_;
+120
+121        		_TYPE_="SSCP";
+122
+123        		drop  DOMAIN;
+124        	run;
+125
+126        	%if %isBlank(&outsscp)=0 %then %do;
+127        		DATA &outsscp;
+128        			SET ZZ2;
+129
+130        			IF _NAME_=:"pseudo_y" then delete;
+131
+132        			drop  pseudo_y;
+133        		run;
+134        	%end;
+135
+136        	%if %isBlank(&outp)=0 %then %do;
+137        		proc princomp data=ZZ2(TYPE=SSCP) outstat=&outp ;
+138        			var &varlist;
+139        		run;
+140
+141        		data &outp;
+142        			set &outp;
+143
+144        			if _TYPE_ in ("SCORE", "EIGENVAL") then delete;
+145        		run;
+146        	%end;
+147
+148        	%if %isBlank(&outcov)=0 %then %do;
+149        		proc princomp data=ZZ2(TYPE=SSCP) outstat=&outcov cov ;
+150        			var &varlist;
+151
+152        		data &outcov;
+153        			set &outcov;
+154
+155        			if _TYPE_ in ("SCORE", "EIGENVAL") then delete;
+156        		run;
+157        	%end;
+158
+159        	%if %isBlank(&outs)=0 %then %do;
+160        		proc sort data=ZZ1 out=ZZ3;
+161        			by &domain;
+162        		run;
+163
+164        		proc rank  data=ZZ3 out=ZZ3;
+165        			var &varlist;
+166        			by &domain;
+167        		run;
+168
+169        		PROC SURVEYREG DATA=ZZ3;
+170        		MODEL pseudo_y= &varlist /XPX;
+171        					   strata &strata;
+172        					   cluster &cluster;
+173        					   weight &weight;
+174        					   domain &domain;
+175        					   ODS OUTPUT XPX=ZZ2;
+176        		RUN;
+177
+178        		DATA ZZ2;
+179        			SET ZZ2;
+180
+181        			IF DOMAIN="&domain.=&SubGrp.";
+182
+183        			rename parameter=_NAME_;
+184
+185        			_TYPE_="SSCP";
+186
+187        			drop  DOMAIN;
+188        		run;
+189
+190        		proc princomp data=ZZ2(TYPE=SSCP) outstat=&outs ;
+191        			var &varlist ;
+192        		run;
+193
+194        		data &outs;
+195        			set &outs;
+196
+197        			if _TYPE_ in ("SCORE", "EIGENVAL") then delete;
+198        		run;
+199        	%end;
+200        %end;
+201
+202        %if %isBlank(&outp4reg)=0 %then %do;
+203        	DATA ZZ1;
+204        		set &data;
+205
+206        		pseudo_y=_n_;
+207        	run;
+208
+209        	PROC SURVEYREG DATA=ZZ1;
+210        		MODEL &depend= &indep /XPX deff;
+211        					   strata &strata;
+212        					   cluster &cluster;
+213        					   weight &weight;
+214        					   domain &domain;
+215        					   ODS OUTPUT XPX=ZZ2 DomainSummary=ZZ5 ParameterEstimates=ZZ4 ;
+216        	RUN;
+217
+218        	data ZZ4;
+219        		set ZZ4;
+220
+221        		IF DOMAIN="&domain.=&SubGrp.";
+222
+223        		match=1;
+224
+225        		keep parameter designeffect match;
+226        	run;
+227
+228        	data ZZ5;
+229        		set ZZ5;
+230
+231        		IF DOMAIN="&domain.=&SubGrp." and Label1=:"Number of Observations in Domain";
+232
+233        		match=1;
+234
+235        		keep nValue1 match;
+236        	run;
+237
+238        	data ZZ6;
+239        		merge ZZ5 ZZ4;
+240        		by match;
+241
+242        		N=nValue1/DesignEffect;
+243
+244        		keep parameter n;
+245        	run;
+246
+247        	proc transpose data=ZZ6 out=ZZ6;
+248        		id parameter;
+249        	run;
+250
+251        	data ZZ6;
+252        		set ZZ6;
+253
+254        		rename _NAME_=_TYPE_ ;
+255
+256        		drop intercept;
+257        	run;
+258
+259        	DATA ZZ2;
+260        		SET ZZ2;
+261
+262        		IF DOMAIN="&domain.=&SubGrp.";
+263
+264        		rename parameter=_NAME_;
+265
+266        		_TYPE_="SSCP";
+267
+268        		drop  DOMAIN;
+269        	run;
+270
+271        	proc princomp data=ZZ2(TYPE=SSCP) outstat=&outp4reg ;
+272        		var &depend &indep ;
+273
+274        	run;
+275
+276        	data &outp4reg;
+277        		set &outp4reg;
+278
+279        		if _TYPE_ in ("SCORE", "EIGENVAL", "N") then delete;
+280        	run;
+281
+282        	data &outp4reg;
+283        		set &outp4reg ZZ6;
+284        	run;
+285        %end;
+286
+287        %if %isBlank(&outppval)=0 or %isBlank(&outspval)=0 %then %do;
+288
+289        %macro surveyReg(target=, var=, out=);
+290        proc surveyReg data=source;
+291        	strata &strata;
+292        	cluster &cluster;
+293        	weight &weight;
+294        	domain &domain;
+295        	model &target=&var /SOLUTION;
+296        	ods output PARAMETERESTIMATES=est(where=(&domain=&subGrp)) FITSTATISTICS=fit;
+297        run;
+298
+299        data fit;
+300        	set fit;
+301        	if domain="&domain=&subGrp";
+302        run;
+303
+304        proc sql noprint;
+305        	insert into &out
+306        	select distinct lowcase(parameter) as parameter, cValue1 as r_square,
+307        				    sign(estimate)*sqrt(input(cValue1, 8.)) as r,
+308        		   		    probt as pValue format pvalue6.4, a.domain, "&target" as depVar
+309        	from fit as a,
+310        		 est as b
+311        	where label1 = "R-Square" and
+312        		  parameter = "&var"
+313        	;
+314        quit;
+315
+316        proc sort nodupkey data=&out;
+317        	by depVar descending r parameter;
+318        run;
+319        %mEnd surveyReg;
+320
+321        data &data;
+322        	set &data;
+323        	%if &nomiss=1 %then %do;
+324        		if nmiss(of &id &varlist) then &domain=-999;/*corresponding nomiss option in proc corr*/
+325        	%end;
+326        run;
+327
+328        proc sort data=&data out=dset(keep=&varlist);
+329        	by &id;
+330        run;
+331
+332        proc sql noprint;
+333        	select nvar into :nvar
+334        	from DICTIONARY.TABLES
+335        	where LIBNAME="WORK" and MEMNAME='DSET';
+336        quit;
+337
+338        proc contents data=DSET out=contents;
+339        run;
+340
+341        proc sql;
+342        	select name into:var1-:%sysfunc(compress(var&nvar))
+343        	from contents;
+344        quit;
+345
+346        proc sql noprint;
+347        create table CorrCov_r
+348        (parameter char(15), r_square char(8), r num(8), probt num(8), domain char(15), depVar char(15));
+349
+350        create table CorrCov_rank
+351        (parameter char(15), r_square char(8), r num(8), probt num(8), domain char(15), depVar char(15));
+352        quit;
+353
+354        /*sorted dataset used in PROC RANK to get the subgroup sum of weights*/
+355        proc sort data=&data out=dset_sorted;
+356        	by &domain;
+357        run;
+358
+359        proc sql noprint;
+360        create table diag_matrix as
+361        	select "1.000" as diag length=15, lowcase(name) as parameter length=50
+362        	from contents
+363        	order by parameter;
+364        quit;
+365
+366        proc transpose data=diag_matrix out=d_matrix(drop=_name_);
+367        	var diag;
+368        	by parameter;
+369        	id parameter;
+370        run;
+371
+372        proc sort data=d_matrix;
+373        	by parameter;
+374        run;
+375
+376        %end;
+377
+378        %if %isBlank(&outppval)=0 %then %do;
+379        	data source;
+380        		set &data;
+381        		%do i=1 %to &nvar;
+382        			%do j=1 %to &nvar;
+383        				%surveyReg(target=%quote(&&var&i), var=%quote(&&var&j),
+384        							   out=corrCov_r);
+385        			%end;
+386        		%end;
+387
+388        proc sql noprint;
+389        create table r_sorted as
+390        	select parameter length=15, lowcase(depVar) as depVar length=50,
+391        		   put(r, 8.4) as r_character length=15
+392        	from CorrCov_r
+393        	order by depvar;
+394        quit;
+395
+396        proc transpose data=r_sorted out=r_matrix(rename=depVar=parameter drop=_name_);
+397        	var r_character;
+398        	by depVar;
+399        	id parameter;
+400        run;
+401
+402        proc sort data=r_matrix;
+403        	by parameter;
+404        run;
+405
+406        proc sql noprint;
+407        create table p_value as
+408        	select parameter length=15, lowcase(depVar) as depVar length=50,
+409        		case when r = 1 then " "
+410        			 when probt < 0.0002 then "<.0001"
+411        			 else put(probt, pvalue6.4)
+412        		end as pValue length=15
+413        	from CorrCov_r
+414        	order by depVar;
+415        quit;
+416
+417        proc transpose data=p_value out=p_matrix(rename=depVar=parameter drop=_name_);
+418        	var pValue;
+419        	by depVar;
+420        	id parameter;
+421        run;
+422
+423        data p_matrix(rename=parameter1=parameter);
+424        	set p_matrix;
+425        	length parameter1 $50;
+426        		   parameter1=catx('_', parameter, "p");
+427        	drop parameter;
+428        run;
+429
+430        proc sort data=p_matrix;
+431        	by parameter;
+432        run;
+433
+434        data &outppval;
+435        	merge d_matrix
+436        		  r_matrix
+437        		  p_matrix;
+438        	by parameter;
+439
+440        	if index(parameter, "_p") > 0 then parameter=" ";
+441        run;
+442
+443        %end;
+444
+445        %if %isBlank(&outspval)=0 %then %do;
+446        		proc rank data=dset_sorted out=source;
+447        			by &domain;
+448        			var &varlist;
+449        		run;
+450
+451        		%do i=1 %to &nvar;
+452        			%do j=1 %to &nvar;
+453        				%surveyReg(target=%quote(&&var&i), var=%quote(&&var&j), out=corrCov_rank);
+454        			%end;
+455        		%end;
+456
+457        		proc sql noprint;
+458        		create table rank_sorted as
+459        			select parameter length=15, lowcase(depVar) as depVar length=50,
+460        		   		   put(r, 8.4) as r_character length=15
+461        			from CorrCov_rank
+462        			order by depvar;
+463        		quit;
+464
+465        		proc transpose data=rank_sorted out=rank_rMatrix(rename=depVar=parameter drop=_name_);
+466        			var r_character;
+467        			by depVar;
+468        			id parameter;
+469        		run;
+470
+471        		proc sort data=rank_rMatrix;
+472        			by parameter;
+473        		run;
+474
+475        		proc sql noprint;
+476        		create table rank_pValue as
+477        			select parameter length=15, lowcase(depVar) as depVar length=50,
+478        				   case when r = 1 then " "
+479        						when probt < 0.0002 then "<.0001"
+480        				   else put(probt, pvalue6.4)
+481        				   end as pValue length=15
+482        			from CorrCov_rank
+483        			order by depVar;
+484        		quit;
+485
+486        		proc transpose data=rank_pValue out=rank_pMatrix(rename=depVar=parameter drop=_name_);
+487        			var pValue;
+488        			by depVar;
+489        			id parameter;
+490        		run;
+491
+492        		data rank_pMatrix(rename=parameter1=parameter);
+493        			set rank_pMatrix;
+494        			length parameter1 $50;
+495        			parameter1=catx('_', parameter, "p");
+496        			drop parameter;
+497        		run;
+498
+499        		proc sort data=rank_pMatrix;
+500        			by parameter;
+501        		run;
+502
+503        		data &outspval;
+504        			merge d_matrix
+505        				  rank_rMatrix
+506        				  rank_pMatrix;
+507        			by parameter;
+508
+509        			if index(parameter, "_p") > 0 then parameter=" ";
+510        		run;
+511        	%end;
+512
+513        ods exclude none;
+514
+515        %if &excelout=1 %then %do;
+516        		options missing=' ';
+517        		ods listing close;
+518        		ODS EXCEL file="&excelfile"
+519        		STYLE=printer OPTIONS (Orientation = 'landscape' FitToPage = 'yes' Pages_FitWidth = '1'
+520        							   Pages_FitHeight = '100' embedded_titles = 'yes'
+521        							   EMBEDDED_FOOTNOTES = 'yes');
+522        	%if &outppval ne %then
+523        		%do;
+524        			ODS EXCEL OPTIONS ( sheet_name="Pearson Correlation Matrix");
+525        			title1 justify=center HEIGHT=12pt "Pearson Correlation Matrix";
+526        			title2 justify=center HEIGHT=10pt "Rank-ordered data is not used";
+527        			footnote1 justify=left HEIGHT=10pt " ";
+528        			proc print data=&outppval noobs;
+529        			run;
+530        		%end;
+531
+532        	%if &outspval ne %then
+533        		%do;
+534        			ODS EXCEL OPTIONS ( sheet_name="Rank-based Correlation Matrix");
+535        			title1 justify=center HEIGHT=12pt "Rank-based Spearman Correlation Matrix";
+536        			title2 justify=center HEIGHT=10pt "Rank-ordered data is used";
+537        			footnote1 justify=left HEIGHT=10pt "Please use p-values as informational; Spearman Correlation not in Complex Survey Literature";
+538        			proc print data=&outspval noobs;
+539        			run;
+540        		%end;
+541
+542        	%if &outp ne %then
+543        		%do;
+544        			ODS EXCEL OPTIONS ( sheet_name="Pearson Correlation Data Set");
+545        			title1 justify=center HEIGHT=12pt "Pearson Correlation Matrix; TYPE=CORR Data set";
+546        			title2 justify=center HEIGHT=10pt "Rank-ordered data is not used";
+547        			footnote1 justify=left HEIGHT=10pt " ";
+548        			proc print data=&outp noobs;
+549        			run;
+550        		%end;
+551
+552        	%if &outs ne %then
+553        		%do;
+554        			ODS EXCEL OPTIONS ( sheet_name="Rank-based Correlation Data Set");
+555        			title1 justify=center HEIGHT=12pt "Rank-based Spearman Correlation Matrix TYPE=CORR Data set";
+556        			title2 justify=center HEIGHT=10pt "Rank-ordered data is used";
+557        			footnote1 justify=left HEIGHT=10pt " ";
+558        			proc print data=&outs noobs;
+559        			run;
+560        		%end;
+561
+562        %if &outsscp ne %then
+563        		%do;
+564        			ODS EXCEL OPTIONS ( sheet_name="SSCP Data Set");
+565        			title1 justify=center HEIGHT=12pt "Sum of Squares and Crossproducts; TYPE=SSCP Data set";
+566        			title2 justify=center HEIGHT=10pt "Rank-ordered data is not used";
+567        			footnote1 justify=left HEIGHT=10pt " ";
+568        			proc print data=&outsscp noobs;
+569        			run;
+570        		%end;
+571
+572        	%if &outcov ne %then
+573        		%do;
+574        			ODS EXCEL OPTIONS ( sheet_name="Covariance Data Set");
+575        			title1 justify=center HEIGHT=12pt "Covariance Matrix; TYPE=COV Data set";
+576        			title2 justify=center HEIGHT=10pt "Rank-ordered data is not used";
+577        			footnote1 justify=left HEIGHT=10pt " ";
+578        			proc print data=&outcov noobs;
+579        			run;
+580        		%end;
+581        	%if &outp4reg ne %then
+582        		%do;
+583        			ODS EXCEL OPTIONS ( sheet_name="Correlation Data Set for PROC REG");
+584        			title1 justify=center HEIGHT=12pt "Pearson Correlation Matrix for PROC REQ; TYPE=CORR Data set";
+585        			title2 justify=center HEIGHT=10pt "Rank-ordered data is not used";
+586        			footnote1 justify=left HEIGHT=10pt "Sample Size N's Adjusted for Design Effect For Use in PROC REG";
+587        			footnote2 justify=left HEIGHT=10pt "The Independent Variable with the Largest Design Effect";
+588        			footnote3 justify=left HEIGHT=10pt "Will Have Same Results in PROC SURVEYREG and PROC REG";
+589        			proc print data=&outp4reg noobs;
+590        			run;
+591        		%end;
+592
+593        	ods EXCEL close;
+594        		ods listing;
+595        %end;
+596
+597        ods graphics on;
+598
+599        %if &listing=1 %then %do;
+600        	%if %isBlank(&outppval)=0 %then %do;
+601        		title1 "Complex Survey Based Pearson Product-Moment Correlations";
+602        		proc print data=&outppval;
+603        		run;
+604        	%end;
+605        %if %isBlank(&outspval)=0 %then %do;
+606        		title1 "Complex Survey Based Rank-Based Correlations";
+607        		proc print data=&outspval;
+608        		run;
+609        	%end;
+610        %end;
+611
+612        ods select none;
+613        proc datasets;
+614           delete ZZ: contents CorrCov_r CorrCov_rank dset_sorted diag_matrix d_matirx fit est
+615        		  source r_sorted r_matrix p_value p_matrix;
+616        run;
+617        ods select all;
+618        quit;
+619        %mEnd SurveyCorrCov;
+620
+621
+622        title1 "SurveyCorrCov: Pearson, rank-based, covariance and SSCP matrices";
+623        %SurveyCorrCov(data=a, id=dupersid, nvar=, strata=VARSTR, cluster=VARPSU,
+624        	weight=PERWT16F, domain=include, subGrp=1, outp=outp,
+625        	outs=outs, outsscp=outsscp, outcov=outcov, depend=, indep=, outp4reg=, surveyregoptions=,
+626        	outppval=, outspval=, nomiss=, excelout=, excelfile=, listing=,
+627        	varlist=ADCAPE42 ADCLIM42 ADDAYA42);
+628
+629        proc print data=outp; run;
+630        proc print data=outs; run;
+631        proc print data=outcov; run;
+632        proc print data=outsscp; run;
+NOTE: ODS Graphics is OFF.
+
+NOTE: There were 48 observations read from the data set WORK.A.
+NOTE: The data set WORK.ZZ1 has 48 observations and 9 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: The data set WORK.ZZ2 has 4 observations and 6 variables.
+NOTE: PROCEDURE SURVEYREG used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Variable DOMAIN is uninitialized.
+NOTE: Character values have been converted to numeric values at the places given by: (Line):(Column).
+NOTE: Invalid numeric data, 'include=1' .
+Parameter=Intercept Intercept=676424 ADCAPE42=2103973 ADCLIM42=2136560 ADDAYA42=2061515 pseudo_y=16241234 DOMAIN=.
+_TYPE_=SSCP _ERROR_=1 _N_=1
+NOTE: Invalid numeric data, 'include=1' .
+Parameter=ADCAPE42 Intercept=2103973 ADCAPE42=7401905 ADCLIM42=7345193 ADDAYA42=6935360 pseudo_y=50741694 DOMAIN=.
+_TYPE_=SSCP _ERROR_=1 _N_=2
+NOTE: Invalid numeric data, 'include=1' .
+Parameter=ADCLIM42 Intercept=2136560 ADCAPE42=7345193 ADCLIM42=7799700 ADDAYA42=7427817 pseudo_y=51648951 DOMAIN=.
+_TYPE_=SSCP _ERROR_=1 _N_=3
+NOTE: Invalid numeric data, 'include=1' .
+Parameter=ADDAYA42 Intercept=2061515 ADCAPE42=6935360 ADCLIM42=7427817 ADDAYA42=7439525 pseudo_y=49738321 DOMAIN=.
+_TYPE_=SSCP _ERROR_=1 _N_=4
+
+NOTE: There were 4 observations read from the data set WORK.ZZ2.
+NOTE: The data set WORK.ZZ2 has 4 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.01 seconds
+      cpu time            0.01 seconds
+      
+
+
+NOTE: There were 4 observations read from the data set WORK.ZZ2.
+NOTE: The data set WORK.OUTSSCP has 4 observations and 6 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Eigenvalues of the Correlation Matrix:
+NOTE:   Prin1: Eigenvalue=2.987411  Proportion=0.9958  Cumulative=0.9958
+NOTE:   Prin2: Eigenvalue=0.011855  Proportion=0.0040  Cumulative=0.9998
+NOTE:   Prin3: Eigenvalue=0.000734  Proportion=0.0002  Cumulative=1.0000
+NOTE: Eigenvectors:
+NOTE:   Variable          Prin1      Prin2      Prin3
+NOTE:   ADCAPE42        0.576636    0.744799    0.335805
+NOTE:   ADCLIM42        0.578403   -0.081871   -0.811633
+NOTE:   ADDAYA42        0.577011   -0.662247    0.478003
+NOTE: Number of Observations: 4
+NOTE: Analysis based on Correlation Matrix
+NOTE: PROCEDURE PRINCOMP used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.OUTP.
+NOTE: The data set WORK.OUTP has 6 observations and 5 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Eigenvalues of the Covariance Matrix:
+NOTE:   Prin1: Eigenvalue=20647865435607.339844  Proportion=0.9959  Cumulative=0.9959
+NOTE:   Prin2: Eigenvalue=79515801623.335464  Proportion=0.0038  Cumulative=0.9997
+NOTE:   Prin3: Eigenvalue=5211674250.146654  Proportion=0.0003  Cumulative=1.0000
+NOTE: Eigenvectors:
+NOTE:   Variable          Prin1      Prin2      Prin3
+NOTE:   ADCAPE42        0.563681    0.748913    0.348416
+NOTE:   ADCLIM42        0.594275   -0.074743   -0.800781
+NOTE:   ADDAYA42        0.573673   -0.658440    0.487191
+NOTE: Number of Observations: 4
+NOTE: Analysis based on Covariance Matrix
+NOTE: PROCEDURE PRINCOMP used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 9 observations read from the data set WORK.OUTCOV.
+NOTE: The data set WORK.OUTCOV has 5 observations and 5 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: There were 48 observations read from the data set WORK.ZZ1.
+NOTE: The data set WORK.ZZ3 has 48 observations and 9 variables.
+NOTE: PROCEDURE SORT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 48 observations read from the data set WORK.ZZ3.
+NOTE: The data set WORK.ZZ3 has 48 observations and 9 variables.
+NOTE: PROCEDURE RANK used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: The data set WORK.ZZ2 has 4 observations and 6 variables.
+NOTE: PROCEDURE SURVEYREG used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Variable DOMAIN is uninitialized.
+NOTE: Character values have been converted to numeric values at the places given by: (Line):(Column).
+NOTE: Invalid numeric data, 'include=1' .
+Parameter=Intercept Intercept=676424 ADCAPE42=17024080 ADCLIM42=17079091 ADDAYA42=17047887 pseudo_y=16241234 DOMAIN=.
+_TYPE_=SSCP _ERROR_=1 _N_=1
+NOTE: Invalid numeric data, 'include=1' .
+Parameter=ADCAPE42 Intercept=17024080 ADCAPE42=546514808 ADCLIM42=518066093.5 ADDAYA42=490585733.5 pseudo_y=411253262
+DOMAIN=. _TYPE_=SSCP _ERROR_=1 _N_=2
+NOTE: Invalid numeric data, 'include=1' .
+Parameter=ADCLIM42 Intercept=17079091 ADCAPE42=518066093.5 ADCLIM42=554154950 ADDAYA42=531404309 pseudo_y=415587276
+DOMAIN=. _TYPE_=SSCP _ERROR_=1 _N_=3
+NOTE: Invalid numeric data, 'include=1' .
+Parameter=ADDAYA42 Intercept=17047887 ADCAPE42=490585733.5 ADCLIM42=531404309 ADDAYA42=548596170.5 pseudo_y=412029572.5
+DOMAIN=. _TYPE_=SSCP _ERROR_=1 _N_=4
+
+NOTE: There were 4 observations read from the data set WORK.ZZ2.
+NOTE: The data set WORK.ZZ2 has 4 observations and 7 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: Eigenvalues of the Correlation Matrix:
+NOTE:   Prin1: Eigenvalue=2.981360  Proportion=0.9938  Cumulative=0.9938
+NOTE:   Prin2: Eigenvalue=0.017591  Proportion=0.0059  Cumulative=0.9997
+NOTE:   Prin3: Eigenvalue=0.001049  Proportion=0.0003  Cumulative=1.0000
+NOTE: Eigenvectors:
+NOTE:   Variable          Prin1      Prin2      Prin3
+NOTE:   ADCAPE42        0.576140    0.764825    0.288281
+NOTE:   ADCLIM42        0.578866   -0.132808   -0.804535
+NOTE:   ADDAYA42        0.577042   -0.630400    0.519247
+NOTE: Number of Observations: 4
+NOTE: Analysis based on Correlation Matrix
+NOTE: PROCEDURE PRINCOMP used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 10 observations read from the data set WORK.OUTS.
+NOTE: The data set WORK.OUTS has 6 observations and 5 variables.
+NOTE: DATA statement used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+NOTE: ODS Graphics is ON (format=SVG).
+NOTE: 
+                       Directory
+
+       Libref             WORK
+       Engine             PARQUET
+       Physical Name      /tmp/work/r_65259a4d3e95479f9e23883f2dcb1e43/work/eab3005e-556e-412f-a29f-e2df7aa0e15f
+       Filename           /tmp/work/r_65259a4d3e95479f9e23883f2dcb1e43/work/eab3005e-556e-412f-a29f-e2df7aa0e15f
+
+       #    Name                             Member Type  File Size  Last Modified
+       --------------------------------------------------------------------------------
+       1    A                                DATA               6KB  12/30/2026 07:23:22
+       2    OUTCOV                           DATA               4KB  12/30/2026 07:23:22
+       3    OUTP                             DATA               4KB  12/30/2026 07:23:22
+       4    OUTS                             DATA               4KB  12/30/2026 07:23:22
+       5    OUTSSCP                          DATA               5KB  12/30/2026 07:23:22
+       6    ZZ1                              DATA               7KB  12/30/2026 07:23:22
+       7    ZZ2                              DATA               5KB  12/30/2026 07:23:22
+       8    ZZ3                              DATA               6KB  12/30/2026 07:23:22
+
+NOTE: Deleting WORK.ZZ1 (memtype=DATA).
+NOTE: Deleting WORK.ZZ2 (memtype=DATA).
+NOTE: Deleting WORK.ZZ3 (memtype=DATA).
+NOTE: The file WORK.CONTENTS (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.CORRCOV_R (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.CORRCOV_RANK (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.DSET_SORTED (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.DIAG_MATRIX (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.D_MATIRX (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.FIT (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.EST (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.SOURCE (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.R_SORTED (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.R_MATRIX (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.P_VALUE (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: The file WORK.P_MATRIX (memtype=DATA) was not found, but appears on a DELETE statement.
+NOTE: PROCEDURE DATASETS used (Total process time):
+      real time           0.02 seconds
+      cpu time            0.02 seconds
+      
+
+NOTE: 
+                       Directory
+
+       Libref             WORK
+       Engine             PARQUET
+       Physical Name      /tmp/work/r_65259a4d3e95479f9e23883f2dcb1e43/work/eab3005e-556e-412f-a29f-e2df7aa0e15f
+       Filename           /tmp/work/r_65259a4d3e95479f9e23883f2dcb1e43/work/eab3005e-556e-412f-a29f-e2df7aa0e15f
+
+       #    Name                             Member Type  File Size  Last Modified
+       --------------------------------------------------------------------------------
+       1    A                                DATA               6KB  12/30/2026 07:23:22
+       2    OUTCOV                           DATA               4KB  12/30/2026 07:23:22
+       3    OUTP                             DATA               4KB  12/30/2026 07:23:22
+       4    OUTS                             DATA               4KB  12/30/2026 07:23:22
+       5    OUTSSCP                          DATA               5KB  12/30/2026 07:23:22
+
+NOTE: PROCEDURE DATASETS used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 6 observations read from the data set WORK.OUTP.
+NOTE: PROCEDURE PRINT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 6 observations read from the data set WORK.OUTS.
+NOTE: PROCEDURE PRINT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 5 observations read from the data set WORK.OUTCOV.
+NOTE: PROCEDURE PRINT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
+
+NOTE: There were 4 observations read from the data set WORK.OUTSSCP.
+NOTE: PROCEDURE PRINT used (Total process time):
+      real time           0.00 seconds
+      cpu time            0.00 seconds
+      
+
