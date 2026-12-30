@@ -1,0 +1,48 @@
+                            SurveyCorrCov: Pearson, rank-based, covariance and SSCP matrices                           1
+                                                                                07:23 Wednesday, December 30, 2026
+
+                          Obs    _TYPE_     _NAME_       ADCAPE42      ADCLIM42      ADDAYA42
+
+                           1      MEAN                 5946607.75    6177317.50    5966054.25
+                           2      STD                  2570175.33    2701081.78    2613608.41
+                           3      N                          4.00          4.00          4.00
+                           4      CORR     ADCAPE42          1.00          1.00          0.99
+                           5      CORR     ADCLIM42          1.00          1.00          1.00
+                           6      CORR     ADDAYA42          0.99          1.00          1.00
+
+
+                            SurveyCorrCov: Pearson, rank-based, covariance and SSCP matrices                           2
+                                                                                07:23 Wednesday, December 30, 2026
+
+                       Obs    _TYPE_     _NAME_         ADCAPE42        ADCLIM42        ADDAYA42
+
+                        1      MEAN                 393047678.75    405176110.88    396908525.00
+                        2      STD                  251720203.62    259159987.60    254406355.66
+                        3      N                            4.00            4.00            4.00
+                        4      CORR     ADCAPE42            1.00            0.99            0.98
+                        5      CORR     ADCLIM42            0.99            1.00            1.00
+                        6      CORR     ADDAYA42            0.98            1.00            1.00
+
+
+                            SurveyCorrCov: Pearson, rank-based, covariance and SSCP matrices                           3
+                                                                                07:23 Wednesday, December 30, 2026
+
+                       Obs    _TYPE_     _NAME_         ADCAPE42        ADCLIM42        ADDAYA42
+
+                        1      MEAN                   5946607.75       6177317.5      5966054.25
+                        2      N                               4               4               4
+                        3      COV      ADCAPE42    6.6058012E12    6.9107452E12    6.6385478E12
+                        4      COV      ADCLIM42    6.9107452E12    7.2958428E12    7.0411458E12
+                        5      COV      ADDAYA42    6.6385478E12    7.0411458E12    6.8309489E12
+
+
+                            SurveyCorrCov: Pearson, rank-based, covariance and SSCP matrices                           4
+                                                                                07:23 Wednesday, December 30, 2026
+
+                      Obs     _NAME_      Intercept    ADCAPE42    ADCLIM42    ADDAYA42    _TYPE_
+
+                       1     Intercept      676424      2103973     2136560     2061515     SSCP
+                       2     ADCAPE42      2103973      7401905     7345193     6935360     SSCP
+                       3     ADCLIM42      2136560      7345193     7799700     7427817     SSCP
+                       4     ADDAYA42      2061515      6935360     7427817     7439525     SSCP
+

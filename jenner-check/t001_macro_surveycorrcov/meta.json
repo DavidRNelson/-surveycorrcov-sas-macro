@@ -1,0 +1,7 @@
+{
+  "bundle": "t001_macro_surveycorrcov",
+  "source_file": "SurveyCorrCov.sas",
+  "source_blob_sha": "335d7ce42ee88a1ef960e563fa44b1177e92da47",
+  "source_commit": "538e9ff1e88fe44c7d2981aa501a36f0d4e2c132",
+  "notes": "SurveyCorrCov.sas verbatim, followed by a mock 48-row survey data set 'a' (3 strata x 2 PSUs, MEPS-style design variable names) and one macro call requesting the Pearson, rank-based, covariance and SSCP outputs."
+}
